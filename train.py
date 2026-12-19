@@ -38,7 +38,7 @@ def main(cfg: DictConfig) -> None:
     viz = RerunVisualizer(save_path=rrd_path)
     log.info("Rerun recording: %s", rrd_path)
 
-    obs = env.reset()
+    obs, info = env.reset()
     episode, episode_return = 0, 0.0
     viz.start_episode(f"episode_{episode}", env.grid)
     viz.log_step(0, env.grid, env.covered, env.pos)
@@ -47,7 +47,7 @@ def main(cfg: DictConfig) -> None:
         action = env.actions.sample(rng)
         log.warning(f"{action} has type of {type(action)}")
         prev_pos, n_covered = env.pos, int(env.covered.sum())
-        obs, reward, terminated, truncated = env.step(action)
+        obs, reward, terminated, truncated, info = env.step(action)
         episode_return += reward
 
         new_cell = int(env.covered.sum()) > n_covered
@@ -68,7 +68,7 @@ def main(cfg: DictConfig) -> None:
                 f"coverage {env.coverage():.1%}, return {episode_return:.2f}, "
                 f"terminated {terminated}"
             )
-            obs = env.reset()
+            obs, info = env.reset()
             episode, episode_return = episode + 1, 0.0
             viz.start_episode(f"episode_{episode}", env.grid)
             viz.log_step(0, env.grid, env.covered, env.pos)

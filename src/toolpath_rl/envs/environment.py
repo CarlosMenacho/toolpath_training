@@ -14,9 +14,14 @@ class Environment:
 
     Usage:
         env = Environment(cfg)              # samples from the train split
-        obs = env.reset()                   # random grid of the split
-        obs = env.reset(grid=my_grid)       # a given grid, e.g. for evaluation
-        obs, reward, terminated, truncated = env.step(action)
+        obs, info = env.reset()             # random grid of the split
+        obs, info = env.reset(grid=my_grid) # a given grid, e.g. for evaluation
+        obs, reward, terminated, truncated, info = env.step(action)
+
+    info (Gymnasium style) holds:
+        "coverage"     float, fraction of free cells filled
+        "n_steps"      int, steps taken this episode
+        "action_mask"  np.ndarray[bool], shape (4,), moves that stay on grid
         env.loader.data["val"]              # the loaded splits
 
     Config read from cfg:
@@ -55,14 +60,16 @@ class Environment:
         self.n_steps = 0
         self.step_limit = 0
 
-    def reset(self, grid: np.ndarray | None = None) -> np.ndarray:
+    def reset(self,
+              grid: np.ndarray | None = None) -> tuple[np.ndarray, dict]:
         """Start a new episode, agent on the first free cell (already filled).
 
         Args:
             grid: grid to cover; None samples one from self.split.
 
         Returns:
-            np.ndarray[float32], shape (3, H, W), first observation.
+            observation: np.ndarray[float32], shape (3, H, W).
+            info: dict, see the class docstring.
         """
         self.grid = self.loader.sample(self.split) if grid is None else grid
         free_cells = np.argwhere(~self.grid)  # (n_free, 2), (row, col)
@@ -76,9 +83,10 @@ class Environment:
         self.step_limit = self.max_steps or 4 * len(free_cells)
 
         self.obs = self.obs_fn(self.grid, self.covered, self.pos)
-        return self.obs
+        return self.obs, self._info()
 
-    def step(self, action: int) -> tuple[np.ndarray, float, bool, bool]:
+    def step(self,
+             action: int) -> tuple[np.ndarray, float, bool, bool, dict]:
         """Move the agent one cell.
 
         Args:
@@ -89,6 +97,7 @@ class Environment:
             reward: float, see Rewards.
             terminated: bool, True if every free cell is filled.
             truncated: bool, True if the step limit was reached first.
+            info: dict, see the class docstring.
         """
         self.pos, _ = self.actions.move(self.pos, action, self.grid.shape)
         if not self.grid[self.pos]:
@@ -101,7 +110,15 @@ class Environment:
 
         terminated = self.coverage() == 1.0
         truncated = not terminated and self.n_steps >= self.step_limit
-        return self.obs, reward, terminated, truncated
+        return self.obs, reward, terminated, truncated, self._info()
+
+    def _info(self) -> dict:
+        """Extra episode state returned by reset() and step()."""
+        return {
+            "coverage": self.coverage(),
+            "n_steps": self.n_steps,
+            "action_mask": self.action_mask(),
+        }
 
     def coverage(self) -> float:
         """Fraction of free cells filled so far, in [0, 1]."""

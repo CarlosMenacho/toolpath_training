@@ -9,14 +9,10 @@ defaults:
 seed: 123
 device: cuda 
 
-problem:
-  n_nodes: 20       # elements to sequence
-  batch_size: 512   # instances per batch
-
 algo:
   name: ppo         # ppo | dqn
   lr: 3.0e-4
-  gamma: 1.0
+  gamma: 0.99       # < 1: episodes run up to 4 x free cells
 
 train:
   total_steps: 100_000
@@ -24,7 +20,7 @@ train:
 
 hydra:
   run:
-    dir: outputs/${now:%Y-%m-%d}/${algo.name}_n${problem.n_nodes}_${now:%H-%M-%S}
+    dir: outputs/${now:%Y-%m-%d}/${algo.name}_${now:%H-%M-%S}
   job_logging:
     formatters:
       simple:  # file log: plain, no ANSI codes
