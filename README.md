@@ -21,9 +21,10 @@ pip install -r requirements.txt tensorboard
 
 ## Data
 
-The meshes come from [Thingi10K](https://ten-thousand-models.appspot.com/).
-Put the raw files in `~/Thingi10K/raw_meshes` (one file per model, named by
-its id). `data/meta.csv` lists every mesh and whether it loads. Meshes that
+The meshes come from Thingi10K ([paper](https://arxiv.org/abs/1605.04797),
+[download](https://pypi.org/project/thingi10k/)). Use the **raw** variant
+of the dataset, not the default npz one, and put the raw files in
+`~/Thingi10K/raw_meshes` (one file per model, named by its id). `data/meta.csv` lists every mesh and whether it loads. Meshes that
 load and have at most 200,000 faces are split by part into 80 % train, 10 %
 validation and 10 % test, with a fixed seed. Paths, grid size and split are
 set in `configs/dataset/thingi10k.yaml`.
