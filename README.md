@@ -34,6 +34,7 @@ set in `configs/dataset/thingi10k.yaml`.
 ```
 train.py                      train an agent, then evaluate it on validation grids
 eval.py                       evaluate a trained agent (other splits, meshes, recordings)
+eval_shapes.py                evaluate trained agents on the five synthetic shapes
 configs/                      Hydra configuration
   config.yaml                 seed, device, training steps, evaluation
   algo/{dqn,ppo,sac}.yaml     algorithm hyperparameters
@@ -118,6 +119,17 @@ python eval.py RUN --episodes 5 --record           # save for Rerun
 Results go to `<run>/eval/` (or `<run>/eval_break_loops/`):
 `eval_<split>.csv` with one row per mesh. Running the same split again
 overwrites it. An agent only works on the grid size it was trained on.
+
+### Synthetic shapes
+
+`eval_shapes.py` runs trained agents on the five synthetic shapes of the
+Zigzag baseline (square, L-shape, ring, comb, star), at the grid size each
+run was trained on. It writes paths in the same format as
+`eval.py --save-paths`, into one folder per algorithm under `OUT_DIR`:
+
+```sh
+python eval_shapes.py OUT_DIR RUN_DIR [RUN_DIR ...]
+```
 
 To summarise every test evaluation in one table:
 
