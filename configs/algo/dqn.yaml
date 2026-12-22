@@ -1,0 +1,16 @@
+# Double DQN with action masking (src/toolpath_rl/algos/dqn.py)
+name: dqn
+lr: 1.0e-4
+gamma: 0.99            # < 1: episodes run up to 4 x free cells
+features: 256          # GridEncoder output size
+
+buffer_size: 100_000   # bit-packed, about 300 MB at pad_to 64
+batch_size: 64
+learning_starts: 5_000 # random-ish steps before the first update
+train_freq: 4          # env steps per gradient step
+target_update: 1_000   # env steps between target network syncs
+max_grad_norm: 10.0
+
+eps_start: 1.0
+eps_end: 0.05
+eps_decay_steps: 50_000

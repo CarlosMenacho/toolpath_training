@@ -61,18 +61,38 @@ class LoadDataset:
     def sample(self, split: str = "train") -> np.ndarray:
         """Grid of a random shape of one split, e.g. for env.reset().
 
+        Meshes whose grid cannot be built or has no free cells (the part is
+        thinner than a cell) are skipped and another one is drawn.
+
         Args:
             split: "train", "val" or "test".
 
         Returns:
-            np.ndarray[bool], shape (H, W), 0 = free, 1 = occupied.
+            np.ndarray[bool], shape (H, W), 0 = free, 1 = occupied. Has at
+            least one free cell.
+
+        Raises:
+            RuntimeError: if 100 meshes in a row are unusable.
         """
         if not self.data:
             raise RuntimeError("call load_dataset() before sample()")
         dataset = self.data[split]
-        i = int(self.rng.integers(len(dataset)))
-        log.info("Sampled %s mesh %s", split, dataset.ids[i])
-        return dataset[i]
+        for _ in range(100):
+            i = int(self.rng.integers(len(dataset)))
+            try:
+                grid = dataset[i]
+            except ValueError as e:
+                log.warning("Skipped %s mesh %s: %s", split, dataset.ids[i], e)
+                continue
+            if grid.all():
+                log.warning(
+                    "Skipped %s mesh %s: no free cells at n_cells=%d",
+                    split, dataset.ids[i], self.cfg.n_cells
+                )
+                continue
+            log.info("Sampled %s mesh %s", split, dataset.ids[i])
+            return grid
+        raise RuntimeError(f"100 unusable {split} meshes in a row")
 
     def read_ids(self) -> list[str]:
         """Mesh ids from meta.csv that loaded and are not too large.

@@ -63,6 +63,29 @@ class Observation:
         obs[self.AGENT, pos[0], pos[1]] = 1.0
         return obs
 
+    def center(self, obs: np.ndarray, pos: Cell) -> np.ndarray:
+        """Shift an observation so the agent is always in the middle cell.
+
+        "New cell on my right" then looks the same everywhere on the grid, so
+        the policy does not have to learn it again for every position. The
+        output is larger so the whole grid is visible from any position;
+        everything beyond the grid is occupied.
+
+        Args:
+            obs: np.ndarray[float32], shape (3, H, W), from __call__.
+            pos: (row, col) of the agent.
+
+        Returns:
+            np.ndarray[float32], shape (3, 2H - 1, 2W - 1), agent at
+            (H - 1, W - 1).
+        """
+        c, h, w = obs.shape
+        out = np.zeros((c, 2 * h - 1, 2 * w - 1), dtype=np.float32)
+        out[self.OCCUPANCY] = 1.0
+        top, left = h - 1 - pos[0], w - 1 - pos[1]
+        out[:, top:top + h, left:left + w] = obs
+        return out
+
     def shape(self, grid: np.ndarray) -> tuple[int, int, int]:
         """Shape of the observation for this grid.
 

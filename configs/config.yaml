@@ -3,20 +3,20 @@ defaults:
   - dataset: thingi10k
   - rewards: reward_weights
   - env: env
+  - algo: dqn       # configs/algo/*.yaml; switch with `algo=ppo`
   - override hydra/job_logging: colorlog
   - override hydra/hydra_logging: colorlog
 
 seed: 123
 device: cuda 
 
-algo:
-  name: ppo         # ppo | dqn
-  lr: 3.0e-4
-  gamma: 0.99       # < 1: episodes run up to 4 x free cells
-
 train:
   total_steps: 100_000
   log_every: 1_000
+
+eval:
+  n_episodes: 10    # val grids, greedy policy, after training
+  record: true      # save the episodes to eval.rrd for Rerun
 
 hydra:
   run:

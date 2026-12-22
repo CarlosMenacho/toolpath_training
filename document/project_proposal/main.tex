@@ -1,0 +1,162 @@
+  \documentclass{article}
+    \usepackage{graphicx}
+    \usepackage{tikz}
+    \usetikzlibrary{shapes.geometric, arrows.meta, positioning}
+    
+    \title{Deep Reinforcement Learning-Based Toolpath
+    Optimization and Trajectory Planning for Robotic Arm in Additive Manufacturing}
+    \author{Project proposal for Data Science class\\By: Carlos Menacho}
+    \date{September 2026}
+    
+    \begin{document}
+    
+    \maketitle
+    
+    \section{Introduction}
+    
+    Additive manufacturing (AM) is a fabrication process used to create complex structures utilizing various systems, such as multi-degree-of-freedom (DoF) robotic arms and CNC-based machines. Currently, a
+  major focus of AM research is attempting to reduce energy consumption, material waste, and execution time during the manufacturing process \cite{zhang2024machine}.
+    
+    Standard industry solutions traditionally rely on search-based algorithms like A* and Rapidly-exploring Random Trees (RRT) to determine optimal toolpath trajectories, and these remain widely deployed in
+  commercial machinery \cite{wang2025reinforcement}. In contrast, learning-based solutions are gaining significant attention due to their superior performance, particularly their effectiveness in improving
+  print quality and minimizing material waste \cite{zhang2024machine}.
+    
+    High-DoF robotic arms offer immense potential in AM for fabricating highly complex geometries \cite{wang2025reinforcement}. Consequently, toolpath planning is a critical factor that has a direct effect on
+  the overall manufacturing efficiency, structural integrity, and surface quality of the final printed part \cite{sun2026toolpath}.
+    
+    Previous studies have demonstrated the great potential of using Reinforcement Learning (RL) for toolpath planning. For example, \cite{huang2024learning} employed a Deep Q-Network (DQN) to optimize
+  toolpaths for wire-frame 3D printing; their results provided strong evidence that RL can effectively generate optimized printing trajectories. 
+    
+    Other related works utilize Actor-Critic architectures. For instance, \cite{wang2025reinforcement} integrated temporal LSTM modules into an Actor-Critic network, which significantly improved path
+  optimization and reduced execution time. Alternatively, \cite{bai2025printing} proposed a deep reinforcement learning framework featuring an enhanced reward function and non-uniform discretization (DRL-PN)
+  for efficient toolpath generation. 
+    
+    In a specialized application based on the key traits of display manufacturing, \cite{bai2025printing} proposed a multi-algorithm planning system for OLED inkjet printing. This framework integrates three
+  algorithms around a GCN-based integer programming core and uses a PPO-based network to optimize algorithm selection. Experimental testing validated that this approach successfully enables efficient online
+  planning.
+    
+    \section{Research Question}
+    
+    How do Reinforcement Learning algorithms (specifically DQN and PPO) compare to traditional heuristic approaches in optimizing robotic toolpath trajectories for 2D planar geometries, in terms of total path
+  length and tracking error percentage?
+    
+    \section{Scope and Delimitations}
+    
+    This project focuses on solving a toolpath optimization problem by determining the optimal trajectory for a robotic end effector to traverse a surface. The thematic scope is limited to analyzing 2D planar
+  geometries, which will serve as the state representation for the environment.
+    
+    Methodologically, the modeling scope is restricted to implementing and comparing two Reinforcement Learning (RL) algorithms—Deep Q-Network (DQN) and Proximal Policy Optimization (PPO)—against traditional
+  heuristic approaches. The performance of these models will be evaluated strictly based on total path length and tracking error percentage.
+    
+    Due to the computational limits and time constraints of the academic term, this study explicitly excludes real-time physical execution or hardware deployment. Furthermore, the final deliverable will be
+  limited to an offline trained policy evaluated within a simulated Jupyter Notebook environment.
+    
+    To ensure feasibility within the academic term, the project is divided into four chronological stages (also described in Fig. \ref{fig:project_stages}): (1) Environment design and 2D state representation
+  setup; (2) Implementation of the traditional heuristic baseline; (3) Training and tuning of the RL algorithms (DQN and PPO); and (4) Evaluation, metric comparison, and final documentation.
+    
+    \begin{figure}[h]
+        \centering
+        \begin{tikzpicture}[
+            node distance = 1.5cm and 1cm,
+            box/.style = {rectangle, draw=blue!70, fill=blue!5, thick, rounded corners, 
+                          text width=3.5cm, align=center, minimum height=1.5cm, font=\small},
+            arrow/.style = {thick, ->, >=stealth, draw=gray!80}
+        ]
+
+        % Nodes
+        \node (stage1) [box] {\textbf{Stage 1}\\Environment Design \& 2D State Setup};
+        \node (stage2) [box, right=of stage1] {\textbf{Stage 2}\\Implementation of Heuristic Baseline};
+        \node (stage3) [box, right=of stage2] {\textbf{Stage 3}\\RL Training \& Tuning (DQN \& PPO)};
+        \node (stage4) [box, below=0.8cm of stage2] {\textbf{Stage 4}\\Evaluation, Metrics \& Documentation};
+
+        % Arrows
+        \draw [arrow] (stage1) -- (stage2);
+        \draw [arrow] (stage2) -- (stage3);
+        \draw [arrow] (stage3) |- (stage4);
+
+        \end{tikzpicture}
+        \caption{Chronological stages of the proposed toolpath optimization project.}
+        \label{fig:project_stages}
+    \end{figure}
+
+    The principal technical risk in this project is algorithmic non-convergence, as deep reinforcement learning models like DQN and PPO often suffer from training instability. Given the semester's strict time
+  constraints, a two-step mitigation strategy will be employed. First, if the models fail to converge, the 2D state space will be reduced to a coarser grid to decrease the computational load. Second, if
+  instability continues, the state representation and reward formulation will be redefined to simplify the learning objective for the agent. This adaptive approach guarantees that a functional policy will
+  still be developed and evaluated against the baseline heuristics.
+
+  \subsection{Data}
+
+\paragraph{Dataset.}
+The geometries come from Thingi10K \cite{zhou2016thingi10k}, a public
+collection of 10{,}000 3D-printing models uploaded by users of Thingiverse.
+The models are real parts designed to be printed, not CAD primitives. This
+makes the dataset a realistic sample of the layer shapes a printer has to
+fill: convex plates, thin walls, parts with holes, and parts with several
+disconnected islands. The raw files are stored locally in
+\texttt{\textasciitilde/Thingi10K/raw\_meshes}, one file per model, named by
+its Thingi10K identifier. Units are those of the original file, nominally
+millimetres.
+
+\paragraph{Composition.}
+Table~\ref{tab:dataset} summarizes the dataset, measured by loading and
+checking every file. Almost every file is an STL triangle mesh. A watertight mesh encloses
+a volume, so every horizontal cut gives closed polygons. A single body gives
+one connected part. Both conditions are needed for a well-defined layer.
+Thingi10K is known for containing many non-manifold and multi-part models.
+Of the 9{,}995 meshes that load, 2{,}158 are not watertight and 2{,}531 have
+more than one body.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{lr}
+\hline
+Property & Count \\
+\hline
+Files & 10{,}000 \\
+\quad STL / OBJ / OFF / PLY & 9{,}956 / 42 / 1 / 1 \\
+Loaded successfully & 9{,}995 \\
+Watertight & 7{,}837 \\
+Watertight and single body & 6{,}238 \\
+\quad of which with consistent winding & 6{,}156 \\
+\hline
+\end{tabular}
+\caption{Composition of Thingi10K.}
+\label{tab:dataset}
+\end{table}
+
+Among the 6{,}238 watertight single-body meshes, the median face count is
+2{,}796, with a range from 4 to 3{,}154{,}110 faces. The median longest side
+of the bounding box is 60.2\,mm. Sizes and resolutions therefore vary over
+several orders of magnitude. 
+
+\paragraph{Training and test sets.}
+The 6{,}238 watertight single-body meshes form the candidate pool from which
+training layers will be drawn. Shapes not seen during training will be held
+out to test generalization, following Schmeitz et
+al.~\cite{schmeitz2026learning}. The baseline
+is currently evaluated on seven test geometries:
+\begin{itemize}
+  \item two Thingi10K meshes, sliced at mid-height:
+    32770 (watertight, one body, $93.0\times93.4\times33.6$\,mm, 37{,}884
+    faces) and 1716283 (watertight, 16 bodies, $47.8\times59.8\times10.0$\,mm,
+    26{,}524 faces, Fig.~\ref{fig:mesh}). Mesh 1716283 lies outside the
+    single-body pool and is kept as a hard multi-island case;
+  \item five synthetic shapes, each chosen to stress a planner in a specific
+    way: a square (convex), an L-shape (concave corner), a ring (central
+    hole), a comb (narrow slots) and a five-pointed star (acute tips).
+\end{itemize}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.55\linewidth]{figures_toolpath/mesh_figure.png}
+\caption{Thingi10K mesh 1716283 after cleaning (merged vertices, removed
+degenerate faces, fixed normals), shown normalized with its wireframe and
+vertices.}
+\label{fig:mesh}
+\end{figure}
+
+    \bibliographystyle{plain}
+    \bibliography{ref}
+
+    \end{document}

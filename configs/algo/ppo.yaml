@@ -1,0 +1,15 @@
+# PPO with action masking (src/toolpath_rl/algos/ppo.py)
+name: ppo
+lr: 2.5e-4
+anneal_lr: true     # lr falls linearly to 0 at train.total_steps
+gamma: 0.99         # same as dqn, so both optimise the same return
+gae_lambda: 0.95
+features: 256       # GridEncoder output size (actor and critic each have one)
+
+n_envs: 8           # grids played side by side
+n_steps: 256        # steps per env between updates: 8 x 256 = 2048 per rollout
+n_epochs: 4         # passes over each rollout
+batch_size: 256
+clip: 0.2           # how far the new policy may move from the old one
+ent_coef: 0.01      # entropy bonus, keeps the policy exploring
+max_grad_norm: 0.5

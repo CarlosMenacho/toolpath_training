@@ -1,0 +1,16 @@
+# Discrete SAC with action masking (src/toolpath_rl/algos/sac.py)
+name: sac
+lr: 1.0e-4             # actor, critics and alpha
+gamma: 0.99            # same as dqn and ppo
+features: 256          # GridEncoder output size (actor and each critic)
+
+buffer_size: 100_000   # bit-packed, about 300 MB at 64 cells (not centred)
+batch_size: 64
+learning_starts: 5_000 # random steps before the first update
+train_freq: 4          # env steps per gradient step
+tau: 0.005             # target critics move this far per gradient step
+max_grad_norm: 10.0
+
+alpha_init: 0.2        # entropy weight, then tuned automatically
+target_entropy: 0.2    # entropy to aim for, as a fraction of the maximum
+                       # ln(allowed moves); 1 = random, 0 = deterministic

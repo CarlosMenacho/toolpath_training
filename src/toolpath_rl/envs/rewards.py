@@ -12,13 +12,15 @@ class Rewards:
       - w_outside * penalty_outside     (1 if the agent is on an occupied cell)
       - w_revisit * penalty_revisiting  (1 if the free cell was already filled)
       - w_time    * time_action         (1 every step)
+      - w_stuck   * penalty_stuck       (1 if no new cell for stuck_after steps)
 
     Each step is exactly one of: new cell, outside, revisit. Bumping into
-    the grid edge (agent stays put) counts as a revisit.
+    the grid edge (agent stays put) counts as a revisit. The stuck penalty
+    is added on top, every step until a new cell is filled.
 
     Usage:
         rewards = Rewards(w_cover=1.0, w_outside=0.5, w_revisit=0.2, w_time=0.05)
-        r = rewards.get_reward(prev_obs, obs)
+        r = rewards.get_reward(prev_obs, obs, idle_steps)
     """
 
     def __init__(
@@ -27,6 +29,8 @@ class Rewards:
         w_outside: float = 0.5,
         w_revisit: float = 0.2,
         w_time: float = 0.05,
+        w_stuck: float = 0.5,
+        stuck_after: int = 64,
     ) -> None:
         """
         Args:
@@ -34,33 +38,46 @@ class Rewards:
             w_outside: penalty for stepping on an occupied cell (hole / outside).
             w_revisit: penalty for stepping on an already filled cell.
             w_time: penalty paid every step, pushes for shorter paths.
+            w_stuck: extra penalty per step while stuck (0 turns it off).
+            stuck_after: steps in a row without a new cell that count as
+                stuck. Too low also punishes crossing a hole or a filled area.
         """
         self.w_cover = w_cover
         self.w_outside = w_outside
         self.w_revisit = w_revisit
         self.w_time = w_time
+        self.w_stuck = w_stuck
+        self.stuck_after = stuck_after
 
-    def get_reward(self, prev_obs: np.ndarray, obs: np.ndarray) -> float:
+    def get_reward(
+        self, prev_obs: np.ndarray, obs: np.ndarray, idle_steps: int
+    ) -> float:
         """Total reward of the step prev_obs -> obs.
 
         Args:
             prev_obs: np.ndarray[float32], shape (3, H, W), before the step.
             obs: np.ndarray[float32], shape (3, H, W), after the step.
+            idle_steps: steps in a row without a new cell, this one included
+                (0 if this step filled one).
 
         Returns:
             float, weighted sum of the terms.
         """
-        t = self.terms(prev_obs, obs)
+        t = self.terms(prev_obs, obs, idle_steps)
         return (self.w_cover * t["cover"]
                 - self.w_outside * t["outside"]
                 - self.w_revisit * t["revisit"]
-                - self.w_time * t["time"])
+                - self.w_time * t["time"]
+                - self.w_stuck * t["stuck"])
 
-    def terms(self, prev_obs: np.ndarray, obs: np.ndarray) -> dict[str, float]:
+    def terms(
+        self, prev_obs: np.ndarray, obs: np.ndarray, idle_steps: int
+    ) -> dict[str, float]:
         """Unweighted terms, useful for logging.
 
         Returns:
-            dict[str, float], keys cover, outside, revisit, time; each 0 or 1.
+            dict[str, float], keys cover, outside, revisit, time, stuck;
+            each 0 or 1.
         """
         pos = agent_pos(obs)
         return {
@@ -68,6 +85,7 @@ class Rewards:
             "outside": self.penalty_outside(obs, pos),
             "revisit": self.penalty_revisiting(prev_obs, pos),
             "time": self.time_action(),
+            "stuck": self.penalty_stuck(idle_steps),
         }
 
     def cover_reward(self, prev_obs: np.ndarray, pos: tuple[int, int]) -> float:
@@ -87,6 +105,10 @@ class Rewards:
     def time_action(self) -> float:
         """1.0 every step (constant cost of moving)."""
         return 1.0
+
+    def penalty_stuck(self, idle_steps: int) -> float:
+        """1.0 if no new cell was filled in the last stuck_after steps."""
+        return float(idle_steps >= self.stuck_after)
 
 
 def agent_pos(obs: np.ndarray) -> tuple[int, int]:

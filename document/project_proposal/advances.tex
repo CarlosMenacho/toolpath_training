@@ -1,0 +1,271 @@
+\documentclass{article}
+\usepackage{graphicx}
+\usepackage{amsmath,amssymb}
+\usepackage{tikz}
+\usetikzlibrary{shapes.geometric, arrows.meta, positioning}
+
+\title{Deep Reinforcement Learning-Based ToolpathOptimization and Trajectory Planning for 3D printing}
+\author{Project advances for Data Science class\\By: Carlos Menacho}
+\date{October 2026}
+
+\begin{document}
+
+\maketitle
+
+
+\section{Methodology}
+
+Recent work treats layer toolpath planning as a sequential decision problem.
+Deep Q-Networks (DQN) and Proximal Policy Optimization (PPO) have been trained
+to plan scan paths for powder bed fusion
+\cite{qin2024drl,schmeitz2026learning}, and to sequence nodes on printing
+graphs for wire-frame, continuous-fiber and metal printing
+\cite{huang2024learning}. These planners have been reported to beat zigzag,
+chessboard and depth-first-search heuristics. Heuristic and graph-based
+planners remain the reference for extrusion processes such as
+\mbox{3D} concrete printing (3DCP) \cite{ma2022graph,yang2023integrated}.
+Those works also identify idle travel and extrusion stops (breakpoints) as
+the main causes of long printing times and defects. Design-side studies show
+that toolpath continuity, bead width and turning angles decide whether a
+planned layer is printable
+\cite{kimtackowiak2025topology,honguyentan2025anisotropic,sun2026toolpath}.
+Reviews of machine learning in additive manufacturing note that learned path
+planning on robotic (multi-DoF) platforms is still rare
+\cite{zhang2024ml}.
+This project follows the grid formulation of \cite{schmeitz2026learning}. A
+layer is turned into a binary grid, and a planner (heuristic or learned)
+moves one cell per step until the whole region has been covered. The
+following subsections describe how the layers are obtained, the planning
+model, and the metrics used to compare planners.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\columnwidth]{figures_toolpath/pipeline.png}
+    \caption{Overview of the proposed pipeline, from raw mesh processing to coverage metric computation.}
+    \label{fig:pipeline}
+\end{figure}
+
+\subsection{Data preprocessing}
+\label{sec:preproc}
+
+Each layer used by the planner is obtained from a 3D model in four steps
+(Fig.~\ref{fig:pipeline}):
+\begin{enumerate}
+  \item \textbf{Read the STL.} The triangle mesh of the part is loaded in its
+    original units (millimetres). Its vertical extent $[z_{\min},z_{\max}]$
+    is taken from the bounding box.
+  \item \textbf{Cut a $z$ plane.} The mesh is intersected with a horizontal
+    plane $z=z_c$. In the current experiments the cut is at mid-height,
+    $z_c=\tfrac12(z_{\min}+z_{\max})$. The intersection of the plane with
+    the mesh triangles is a set of line segments in that plane.
+  \item \textbf{Get the contours.} The segments are joined into closed
+    loops and projected to the $xy$ plane. Each outer loop together with the
+    loops inside it (holes) forms one polygon. The layer is the union $P$ of
+    these polygons, so separate islands and internal cavities are kept.
+  \item \textbf{Estimate the grid.} A square grid is laid over the bounding
+    box of $P$. The longest side of the box is divided into $N$ equal cells,
+    so every geometry is mapped to the same grid size regardless of its
+    physical dimensions. Each cell is marked free (part of the layer, must be
+    printed) or blocked (outside the part, or inside a hole). The result is a
+    binary image of the layer. The current experiments use $N=16$.
+\end{enumerate}
+The binary grid is the input to the planning model.
+Fig.~\ref{fig:contours} shows the contours obtained for one layer of mesh
+32770, and Fig.~\ref{fig:grids} shows the grids estimated for the seven test
+geometries.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.5\linewidth]{figures_toolpath/plane_toolpath.png}
+\caption{Contours (blue) of mesh 32770 cut at $z=0.1$\,mm. The orange hatch
+lines show a conventional $45^\circ$ infill of the same layer for reference.}
+\label{fig:contours}
+\end{figure}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\linewidth]{figures_toolpath/grids.png}
+\caption{Binary grids ($N=16$) of the test geometries. White cells must be
+filled; black cells are outside the part.}
+\label{fig:grids}
+\end{figure}
+
+\subsection{Modeling}
+\label{sec:modeling}
+
+\paragraph{Grid.}
+The planner works on a grid of square cells laid over the layer. Let $P$ be
+the contour polygon, with bounding box $[x_0,x_1]\times[y_0,y_1]$. The
+longest side of the box is split into $N$ cells, so the cell size is
+\begin{equation}
+h=\frac{\max(x_1-x_0,\;y_1-y_0)}{N}.
+\end{equation}
+Every layer therefore gets $N$ cells along its longest side, whatever its
+physical size ($N=16$ in this example). Each cell $(r,c)$, with row $r$
+counted from the top and column $c$ from the left, has its centre at
+\begin{equation}
+\mathbf{x}_{rc}=\Big(x_0+\big(c+\tfrac12\big)h,\;\;y_0+\big(H-r-\tfrac12\big)h\Big),
+\end{equation}
+where $H=\lceil (y_1-y_0)/h\rceil$ is the number of rows. A cell is free
+(it must be printed) when its centre lies inside $P$; otherwise it is
+blocked. 
+
+% The free cells and their number are
+% \begin{equation}
+% F=\{\,(r,c) : \mathbf{x}_{rc}\in P\,\},\qquad n=|F|.
+% \end{equation}
+
+% The planner starts on a free cell $p_0$ and moves one cell up, down, left
+% or right per step. The first visit to a free cell fills it; revisits and
+% blocked cells fill nothing. The number of cells filled after $t$ steps is
+% \begin{equation}
+% f_t=\big|\{p_0,\dots,p_t\}\cap F\big|,\qquad f_0=1,
+% \end{equation}
+% and the layer is complete when $f_t=n$.
+
+
+\paragraph{Baseline: Zigzag (boustrophedon).}
+Zigzag is the simplest way to cover a region, the same way one mows a lawn.
+The free cells are read row by row: left to right on the first row, right
+to left on the next, and so on. This list is the snake order
+$\sigma=(\sigma_1,\dots,\sigma_n)$. The planner starts at $\sigma_1$ and
+always heads for the next cell in the list that is still unfilled. Two
+cases can occur:
+\begin{itemize}
+  \item the next cell is a neighbour: one step fills it;
+  \item the next cell is not a neighbour (a hole or a gap is in the way):
+    the planner takes the shortest route to it. Cells on that route are
+    usually already filled, so those steps are wasted.
+\end{itemize}
+If $q_1,q_2,\dots$ are the cells the planner heads for and $d(q_{k-1},q_k)$
+is the length of the shortest route between them, the total number of
+steps is
+\begin{equation}
+T=\sum_k d(q_{k-1},q_k).
+\end{equation}
+On simple shapes such as a square or an L-shape every target is a
+neighbour, so $d=1$ always and no step is wasted. On shapes with holes,
+slots or sharp tips the planner must detour, and the wasted steps grow
+(Fig.~\ref{fig:traj}). These wasted steps are what a learned planner should
+reduce. DQN and PPO planners have been reported to outperform zigzag and
+other heuristics in this way \cite{qin2024drl,schmeitz2026learning,huang2024learning}.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\linewidth]{figures_toolpath/trajectories.png}
+\caption{Zigzag trajectories on the test grids. Blue steps fill a new cell;
+orange steps are wasted (revisit or travel).}
+\label{fig:traj}
+\end{figure}
+
+\paragraph{Reinforcement learning model (in progress).}
+The learned planner will use the same environment rules, so that it is
+compared fairly with Zigzag: the same grid, the same start cell, one move
+per step, and revisits counted as steps. Following \cite{schmeitz2026learning},
+the observation is a stack of grid channels (part mask, filled cells, agent
+position), the action space contains the four moves, and the reward rewards
+newly filled cells and penalizes revisits and elapsed steps. Two algorithms
+are planned: DQN (value-based, off-policy, more sample-efficient) and PPO
+(policy-gradient, on-policy, reported to generalize better to unseen shapes
+\cite{schmeitz2026learning}). Training layers will be drawn from the
+6{,}238 watertight single-body meshes, so that generalization is tested on
+held-out geometries. The project already has the experiment scaffolding:
+Hydra configuration with seed, algorithm (\texttt{ppo}~|~\texttt{dqn}),
+learning rate $3\times10^{-4}$, $\gamma=1.0$ and 100{,}000 training steps.
+A first sanity run on random planar instances (512 instances of 20 points)
+gave a random-order tour length of $10.376\pm1.187$, which is the number a
+learned sequencer has to beat. The DQN/PPO agents and their networks are
+not implemented yet, so no learned results are reported in this document.
+
+\subsection{Metrics}
+
+The metrics answer one question: how many steps does a planner need to fill
+the whole layer, and how many of those steps were wasted?
+
+\paragraph{Completion time.}
+The planner starts on a free cell, so one cell is already filled at $t=0$
+($f_0=1$). The run ends at the first step at which all $n$ free cells are
+filled:
+\begin{equation}
+T^*=\min\{\,t : f_t=n\,\}.
+\end{equation}
+
+\paragraph{Wasted steps.}
+Each step fills at most one new cell. The remaining $n-1$ cells therefore
+need at least $n-1$ steps, and $T^*\ge n-1$. Any step beyond this minimum
+filled nothing (a revisit or a detour). The number of wasted steps is
+\begin{equation}
+R=T^*-(n-1).
+\end{equation}
+A perfect planner has $R=0$.
+
+\paragraph{Speed.}
+Two speeds are reported:
+\begin{equation}
+\text{speed}_{\%}=\frac{100}{T^*}\;[\%/\text{step}],
+\qquad
+\text{cells/step}=\frac{n-1}{T^*}=\frac{n-1}{(n-1)+R}.
+\end{equation}
+\begin{itemize}
+  \item \textbf{speed$_\%$} is the average share of the layer filled per
+    step: the whole layer (100\,\%) divided by the number of steps.
+  \item \textbf{cells/step} is the fraction of steps that filled a new cell.
+    It is at most 1, and equals 1 only when no step is wasted ($R=0$).
+\end{itemize}
+For example, the ring has $n=156$ free cells and Zigzag needs $T^*=257$
+steps. Then $R=257-155=102$ wasted steps, speed$_\%=100/257=0.389$\,\%/step
+and cells/step $=155/257=0.603$.
+
+\paragraph{Which speed to compare.}
+speed$_\%$ also depends on the size of the part: a large layer gives a
+small value even when no step is wasted (the square has $R=0$ but only
+$0.392$\,\%/step). It is therefore only fair when two planners are compared
+on the same geometry. cells/step changes only when $R$ changes, so it is
+used to compare across geometries. It corresponds to the speed metric
+(filled cells per step) of \cite{schmeitz2026learning}, and it plays the
+same role as idle travel in 3D concrete printing \cite{ma2022graph}.
+Table~\ref{tab:zigzag} and Fig.~\ref{fig:speed} give the Zigzag baseline
+values.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{lrrrrr}
+\hline
+Geometry & $n$ & $T^*$ & $R$ & speed$_\%$ [\%/step] & cells/step \\
+\hline
+square          & 256 & 255 &   0 & 0.392 & 1.000 \\
+L-shape         & 156 & 155 &   0 & 0.645 & 1.000 \\
+ring            & 156 & 257 & 102 & 0.389 & 0.603 \\
+comb            & 126 & 177 &  52 & 0.565 & 0.706 \\
+star            &  80 & 107 &  28 & 0.935 & 0.738 \\
+thingi\_32770   & 100 & 106 &   7 & 0.943 & 0.934 \\
+thingi\_1716283 & 101 & 233 & 133 & 0.429 & 0.429 \\
+\hline
+\end{tabular}
+\caption{Zigzag coverage metrics on the $N=16$ grids.}
+\label{tab:zigzag}
+\end{table}
+
+Zigzag wastes no step on the square and the L-shape (cells/step $=1$). On
+the ring, 102 of its 257 steps (about 40\,\%) are spent going around the
+central hole. Mesh 1716283 is the hardest case. It has many small holes, and
+133 of its 233 steps fill nothing (cells/step $=100/233=0.429$). Its two
+speeds coincide only because $n-1=100$. These geometries leave the most room
+for a learned planner.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.49\linewidth]{figures_toolpath/speed_vs_geometry_cells_per_step.png}\hfill
+\includegraphics[width=0.49\linewidth]{figures_toolpath/speed_vs_geometry_speed_pct_per_step.png}
+\caption{Zigzag speed per geometry. Left: cells/step, where the dashed line
+marks the no-revisit bound. Right: \%/step. RL results will be added as a
+second series.}
+\label{fig:speed}
+\end{figure}
+
+
+\bibliographystyle{plain}
+\bibliography{ref}
+
+\end{document}

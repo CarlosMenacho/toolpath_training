@@ -1,0 +1,948 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{xcolor}
+\usepackage{url}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepgfplotslibrary{groupplots,fillbetween}
+\usetikzlibrary{calc}
+
+% One colour per algorithm, used in every figure
+\definecolor{cDQN}{HTML}{257DE0}
+\definecolor{cPPO}{HTML}{F47230}
+\definecolor{cSAC}{HTML}{00B894}
+\definecolor{cGrid}{HTML}{E5E5E5}
+% Toolpath steps, as in the Zigzag figure: fills a new cell / wasted
+\definecolor{cNew}{HTML}{0072B2}
+\definecolor{cWaste}{HTML}{D55E00}
+
+% One toolpath panel of a groupplot.
+% [#1]: extra axis options (e.g. the x range, so that grids of different
+% widths share one frame), #2: file prefix of the path (e.g.
+% data/paths/ppo/mesh_32770), #3: cells file of the grid, #4: panel title.
+% Files are written by: python eval.py RUN --mesh ... --save-paths DIR, or
+% read from a Rerun recording with the Perl scripts in data/paths/tools.
+% A missing path shows "pending" instead of failing the build.
+\newcommand{\pathpanel}[4][]{%
+\nextgroupplot[#1, title={#4\\[-1pt]\scriptsize\IfFileExists{#2_stats.tex}%
+  {\input{#2_stats.tex}}{\textcolor{gray}{pending}}}]
+\IfFileExists{#3}{%
+  \addplot[matrix plot*, mesh/ordering=x varies, point meta=explicit]
+    table[meta=blocked]{#3};
+  \IfFileExists{#2_new.dat}{%
+    \addplot[cNew, line width=0.8pt, empty line=jump] table{#2_new.dat};
+    \addplot[cWaste, line width=0.8pt, empty line=jump] table{#2_wasted.dat};
+    \addplot[only marks, mark=*, mark size=1.3pt, black,
+      restrict expr to domain={\thisrow{step}}{0:0}]
+      table[x=x, y=y]{#2_path.dat};}{}%
+}{\addplot[draw=none] coordinates {(0,0) (1,1)};}%
+}
+\pgfplotsset{
+  paper/.style={
+    font=\footnotesize,
+    tick label style={font=\scriptsize},
+    label style={font=\footnotesize},
+    legend style={font=\scriptsize, draw=none, fill=none},
+    axis line style={draw=black!60},
+    tick style={draw=black!60},
+    grid=major, major grid style={draw=cGrid},
+    every axis plot/.append style={line width=1pt},
+  },
+}
+
+% Values still to be measured are printed in this colour
+\newcommand{\pending}{\textcolor{gray}{pending}}
+
+\begin{document}
+
+\title{Deep Reinforcement Learning for Coverage Toolpath Planning on Sliced 3D-Printing Layers: A Comparison of Double DQN, PPO and SAC}
+
+\author{\IEEEauthorblockN{Carlos Menacho}
+\IEEEauthorblockA{Data Science course project\\
+Progress report, December 2026}}
+
+\maketitle
+
+\begin{abstract}
+Toolpath planning decides how long a printer takes to fill a layer and how
+much of that time is spent moving without depositing material. This report
+casts the filling of one sliced layer as a grid coverage problem: a layer of
+a 3D model is rasterized into a binary grid, and an agent moves one cell per
+step until every cell of the part has been visited. Layers are taken from
+Thingi10K, a public collection of real 3D-printing models, which gives
+7{,}594 training, 949 validation and 950 test parts. Three deep
+reinforcement learning algorithms that share one environment, one
+convolutional encoder and one reward are compared: Double DQN (DDQN), PPO and
+discrete SAC, all with action masking and an agent-centred observation. On
+$16\times16$ grids of unseen validation parts, DDQN reaches 98.0\,\% mean
+coverage after $3\times10^6$ steps, PPO 97.5\,\% after $10^6$ steps and SAC
+93.3\,\% after $3\times10^5$ steps. At an equal budget of $3\times10^5$
+steps, SAC learns fastest (93.9\,\% training coverage, against 91.0\,\% for
+PPO and 89.9\,\% for DDQN) and DDQN generalizes worst (73.3\,\% validation
+coverage). DDQN does not scale with the same settings: in one of three
+$32\times32$ runs and in both completed $64\times64$ runs its mean Q-value
+exceeds the largest attainable discounted return (95), by a factor of up to
+about 3{,}800, and validation coverage falls below 10\,\%. These results
+are preliminary: they come from 10 validation parts per run. On seven
+baseline geometries, single-seed toolpaths show that a learned agent can
+waste fewer steps than a Zigzag baseline where holes and slots force
+Zigzag to detour: DDQN does so on four geometries (on a ring, 0.98 cells
+per step against 0.60) and PPO on two. On simple shapes, which Zigzag
+fills without waste, no agent matches it.
+\end{abstract}
+
+\begin{IEEEkeywords}
+additive manufacturing, toolpath planning, coverage path planning, deep
+reinforcement learning, DDQN, PPO, SAC
+\end{IEEEkeywords}
+
+% ---------------------------------------------------------------------------
+\section{Introduction}
+
+Additive manufacturing (AM) builds a part layer by layer, on platforms that
+range from gantry machines to multi-degree-of-freedom robotic arms. A large
+part of current AM research aims to reduce printing time, energy use and
+material waste \cite{zhang2024machine}. Within one layer, the toolpath fixes
+the order in which the region is filled. It therefore has a direct effect on
+manufacturing time, structural integrity and surface quality
+\cite{sun2026toolpath}. Idle travel and extrusion stops are reported as main
+causes of long printing times and defects in extrusion processes such as 3D
+concrete printing \cite{ma2022graph,yang2023integrated}.
+
+Industrial planners rely on fixed patterns (zigzag, contour-parallel,
+chessboard) and on search-based methods \cite{wang2025reinforcement}.
+Learning-based planners are a growing alternative. A Deep Q-Network (DQN)
+has been trained to sequence printing graphs for wire-frame, continuous-fibre
+and metal printing \cite{huang2024learning}. DQN and Proximal Policy
+Optimization (PPO) have planned scan paths for powder bed fusion and
+outperformed zigzag and chessboard strategies
+\cite{qin2024drl,schmeitz2026learning}. Actor-critic networks with temporal
+modules have produced continuous paths for concrete printing
+\cite{wang2025reinforcement}, an enhanced reward function has improved path
+optimization in selective laser melting \cite{bai2025printing}, and a PPO
+agent has selected among planning algorithms for inkjet printing of
+displays \cite{xiong2025intelligent}. Learned path planning on robotic
+platforms is nevertheless still rare \cite{zhang2024machine}.
+
+This project follows the grid formulation of Schmeitz et
+al.~\cite{schmeitz2026learning} and asks:
+
+\emph{How do DDQN, PPO and SAC compare with each other, and with a Zigzag
+heuristic, when filling sliced layers of real 3D-printing models, in terms
+of coverage, wasted steps and filled cells per step?}
+
+The contributions reported here are:
+\begin{itemize}
+  \item a pipeline from Thingi10K meshes to binary layer grids, with a
+    train/validation/test split by part;
+  \item a coverage environment with action masking, an agent-centred
+    observation and a stuck limit, shared by all algorithms;
+  \item implementations of DDQN, PPO and discrete SAC on one
+    convolutional encoder, so that only the learning algorithm differs;
+  \item preliminary results on $16\times16$ grids, and an analysis of
+    DDQN divergence on larger grids.
+\end{itemize}
+
+% ---------------------------------------------------------------------------
+\section{Data}
+\label{sec:data}
+
+\subsection{Thingi10K}
+The layers come from Thingi10K \cite{zhou2016thingi10k}, a public collection
+of 10{,}000 models uploaded by users of Thingiverse. They are real parts
+designed to be printed: convex plates, thin walls, parts with holes and parts
+with several islands. Of the 10{,}000 files, 9{,}995 load as triangle meshes;
+7{,}837 of them are watertight and 6{,}238 are watertight with a single body.
+Among these 6{,}238 meshes the median face count is 2{,}796 and the median
+longest side is 60.2\,mm. Watertightness and a single body are not required
+for this study: the multi-island mesh 1716283, for instance, is used as a
+test case.
+
+\subsection{Filtering and split}
+Meshes that load and have at most 200{,}000 faces are kept, 9{,}493 in
+total. They are split by part, with a fixed seed, into 80\,\% training,
+10\,\% validation and 10\,\% test (Table~\ref{tab:split}). Two meshes,
+32770 and 1716283, are always placed in the test set because they are used
+in the baseline figures. Every part is seen by exactly one split, so
+validation and test results measure generalization to unseen geometries.
+Meshes that cannot be turned into a usable grid are skipped when drawn, and
+another mesh is drawn instead. In the reported runs this happened to 43
+training meshes whose mid-height cut gave no valid polygon, and, at $N=16$,
+to 136 training meshes whose layer is too thin for any cell centre to fall
+inside it (19 at $N=32$ and 4 at $N=64$). These counts cover only the
+meshes drawn during training, so they are lower bounds.
+
+\begin{table}[t]
+\centering
+\caption{Dataset split by part.}
+\label{tab:split}
+\begin{tabular}{lr}
+\toprule
+Split & Meshes \\
+\midrule
+Training   & 7{,}594 \\
+Validation & 949 \\
+Test       & 950 \\
+\midrule
+Total (loaded, $\le 200{,}000$ faces) & 9{,}493 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{From mesh to grid}
+Each layer is obtained in four steps (Fig.~\ref{fig:pipeline}). The mesh is
+read in its own units (nominally millimetres), cut with the horizontal
+plane at mid-height $z_c=\tfrac12(z_{\min}+z_{\max})$, and the cut segments
+are joined into closed contours. Each outer contour with the contours inside
+it forms one polygon; the layer is the union $P$ of these polygons, so
+islands and holes are kept. Finally a square grid is laid over the bounding
+box of $P$. Its longest side is divided into $N$ cells of size
+\begin{equation}
+h=\frac{\max(x_1-x_0,\;y_1-y_0)}{N},
+\end{equation}
+and a cell is \emph{free} (must be printed) when its centre lies inside $P$,
+and \emph{blocked} otherwise. Every part is thus mapped to at most
+$N\times N$ cells whatever its physical size. Fig.~\ref{fig:grids} shows
+grids of the baseline test geometries.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures_toolpath/pipeline.png}
+\caption{Pipeline from a raw mesh to a binary layer grid and coverage
+metrics.}
+\label{fig:pipeline}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures_toolpath/grids.png}
+\caption{Binary grids ($N=16$) of the baseline test geometries. White cells
+must be filled; black cells are outside the part.}
+\label{fig:grids}
+\end{figure}
+
+% ---------------------------------------------------------------------------
+\section{Problem Formulation}
+\label{sec:env}
+
+\subsection{Coverage environment}
+An episode starts on the first free cell in row-major order, which counts as
+filled. At each step the agent moves one cell up, down, left or right.
+Entering a free cell for the first time fills it; revisits and blocked cells
+fill nothing. Blocked cells may be crossed, as a printer may travel over a
+hole without extruding. Moves that would leave the grid are masked out. The
+episode \emph{terminates} when every free cell is filled. It is
+\emph{truncated} after $4n$ steps, where $n$ is the number of free cells, or
+after $H+W$ steps in a row without a new cell (the agent is \emph{stuck});
+$H+W$ steps suffice to reach any cell of an $H\times W$ grid. Truncated
+episodes are bootstrapped during learning, since they did not reach a
+terminal state.
+
+\subsection{Observation}
+The state is a stack of three binary channels: occupancy (blocked cells),
+coverage (filled cells) and the agent's cell. Grids are padded to
+$N\times N$ with blocked cells, so every observation has the same shape.
+The observation is then \emph{centred} on the agent: it is shifted into a
+$(2N-1)\times(2N-1)$ frame whose middle cell is always the agent. A pattern
+such as ``unfilled cell to the right'' then looks the same anywhere on the
+grid, and the whole grid stays visible from every position.
+
+\subsection{Reward function}
+\label{sec:reward}
+The reward is computed from the observations before and after each step.
+Every step falls into exactly one of three cases: the agent enters a free
+cell for the first time (new cell), a blocked cell, or a free cell that is
+already filled (revisit). A constant time cost is paid on every step, and an
+optional penalty is added while the agent is stuck:
+\begin{equation}
+r_t = w_c\,\mathbf{1}_{\text{new}} - w_o\,\mathbf{1}_{\text{blocked}}
+      - w_v\,\mathbf{1}_{\text{revisit}} - w_t
+      - w_s\,\mathbf{1}\{k_t\ge K\},
+\label{eq:reward}
+\end{equation}
+where $k_t$ is the number of steps in a row without a new cell.
+Table~\ref{tab:reward} lists the terms and the weights of the reported runs.
+The stuck penalty is implemented but switched off in all reported runs
+($w_s=0$, overriding the configuration default of 0.5); the stuck limit of
+Section~\ref{sec:env} ends such episodes instead. A move into the
+grid edge would count as a revisit, but it never occurs because those moves
+are masked.
+
+\begin{table}[t]
+\centering
+\caption{Terms of the reward function and resulting reward per step.}
+\label{tab:reward}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{llcc}
+\toprule
+Term & Given when & Weight & $r_t$ \\
+\midrule
+Cover $\mathbf{1}_{\text{new}}$ & a free cell is filled for the first time & $w_c=1$ & $+0.95$ \\
+Blocked $\mathbf{1}_{\text{blocked}}$ & the agent enters a blocked cell & $w_o=0.5$ & $-0.55$ \\
+Revisit $\mathbf{1}_{\text{revisit}}$ & the agent enters a filled cell & $w_v=0.2$ & $-0.25$ \\
+Time & every step & $w_t=0.05$ & (incl.) \\
+Stuck & $k_t\ge K=64$ (off) & $w_s=0$ & -- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The weights encode the planning goal directly. Each newly filled cell is
+worth $+0.95$, each wasted step costs $0.25$, and crossing a blocked cell
+(travel without printing over a hole or outside the part) costs more,
+$0.55$, because it corresponds to an extrusion stop. For a complete
+episode the undiscounted return is therefore
+\begin{equation}
+G = 0.95\,(n-1) - 0.25\,R_v - 0.55\,R_o,
+\label{eq:return}
+\end{equation}
+where $R_v$ and $R_o$ are the wasted steps spent on revisits and blocked
+cells, with $R_v+R_o=R$. Maximizing the return thus minimizes the wasted
+steps of Section~\ref{sec:metrics}, with extra weight on travel over blocked
+cells. There is no bonus for completing the layer: the reward for the last
+cells already makes completion worthwhile, and the step limit bounds the
+episode. The time cost keeps an agent from preferring long detours that
+avoid revisits.
+
+All algorithms use $\gamma=0.99$. Since a step earns at most
+$w_c-w_t=0.95$, no discounted return can exceed $0.95/(1-\gamma)=95$, a
+bound used in Section~\ref{sec:div}.
+
+\subsection{Metrics}
+\label{sec:metrics}
+Coverage is the fraction of free cells filled when the episode ends, and an
+episode is \emph{complete} when coverage reaches 100\,\%. For complete
+episodes the completion time $T^*$ is the number of steps taken. Since one
+cell is filled at the start, at least $n-1$ steps are needed, and the
+number of wasted steps is
+\begin{equation}
+R=T^*-(n-1).
+\end{equation}
+The speed in filled cells per step is
+\begin{equation}
+\text{cells/step}=\frac{n-1}{T^*}=\frac{n-1}{(n-1)+R}\le 1,
+\end{equation}
+with equality only when no step is wasted. It corresponds to the speed
+metric of \cite{schmeitz2026learning} and plays the role of idle travel in
+3D concrete printing \cite{ma2022graph}. Unlike the share of the layer
+filled per step ($100/T^*$), it does not depend on the size of the part.
+
+% ---------------------------------------------------------------------------
+\section{Methods}
+\label{sec:methods}
+
+\subsection{Baseline: Zigzag}
+Zigzag (boustrophedon) reads the free cells row by row, alternating
+direction, and always heads for the next unfilled cell of this list. It
+starts on the same cell as the agents, the first free cell in row-major
+order. When the next cell is not a neighbour, the planner takes the
+shortest route to it through free cells, which are usually already filled;
+it crosses blocked cells only to reach another island. On convex shapes no
+step is
+wasted; holes, slots and sharp tips force detours (Fig.~\ref{fig:traj},
+Table~\ref{tab:zigzag}).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures_toolpath/trajectories.png}
+\caption{Zigzag trajectories on the test grids. Blue steps fill a new cell;
+orange steps are wasted.}
+\label{fig:traj}
+\end{figure}
+
+\subsection{Shared network and action masking}
+All agents use the same encoder: four $3\times3$ convolutions with 32, 64,
+64 and 64 channels and strides 1, 2, 2 and 2, followed by a 256-unit fully
+connected layer, all with ReLU. No global pooling is applied, so the
+features keep the spatial layout. Forbidden actions receive a value or
+logit of $-10^9$, which removes them from the greedy choice and gives them
+zero probability under a policy. The mask is applied both when acting and
+in the learning targets.
+
+\subsection{Double DQN (DDQN)}
+DDQN learns $Q(s,a)$ from a replay buffer of $10^5$ transitions, stored
+bit-packed since observations are binary. The target is
+\begin{equation}
+y=r+\gamma\,(1-d)\,Q_{\bar\theta}\!\big(s',\arg\max_{a'\in\mathcal{A}(s')}Q_\theta(s',a')\big),
+\end{equation}
+where $d=1$ only on termination and $\mathcal{A}(s')$ is the set of allowed
+actions. This target is what distinguishes DDQN from the original DQN: the
+online network $Q_\theta$ chooses the next action and the target network
+$Q_{\bar\theta}$ evaluates it, whereas DQN takes the maximum of the target
+network alone, which overestimates values when the estimates are noisy. The
+Huber loss is minimized every 4 steps, and the target network
+is copied every 1{,}000 steps. Exploration is $\epsilon$-greedy, with
+$\epsilon$ decaying linearly from 1 to 0.05 over the first 10\,\% of
+training.
+
+\subsection{PPO}
+PPO plays 8 grids in parallel for 256 steps, then
+makes 4 passes over the resulting 2{,}048 transitions with the clipped
+objective (clip 0.2), generalized advantage estimation ($\lambda=0.95$) and
+an entropy bonus of 0.01. Actor and critic have separate encoders: returns
+reach tens of points, and with a shared encoder the critic's gradients
+would dominate the actor's. For truncated episodes the discounted value
+$\gamma V(s_T)$ of the last observation is added to the final reward, so
+that truncation is not treated as termination.
+
+\subsection{Discrete SAC}
+SAC maximizes return plus policy entropy. With four actions, expectations
+over the policy are exact sums, so no action is sampled in the losses:
+\begin{align}
+V(s') &= \sum_{a'}\pi(a'|s')\big[\min_i Q_{\bar\theta_i}(s',a')-\alpha\log\pi(a'|s')\big],\\
+J_\pi &= \mathbb{E}_s\sum_a\pi(a|s)\big[\alpha\log\pi(a|s)-\min_i Q_{\theta_i}(s,a)\big].
+\end{align}
+Two critics are trained towards $r+\gamma(1-d)V(s')$, and the smaller of the
+two is used, which counters the overestimation of a single critic. Target
+critics are updated softly ($\tau=0.005$). The temperature $\alpha$ is tuned
+so that the entropy stays near $0.2\log|\mathcal{A}(s)|$, a fifth of the
+maximum. The usual target of $0.98\log|\mathcal{A}|$ would keep the policy
+almost uniform, which is unsuitable for a task that needs precise moves.
+
+\begin{table}[t]
+\centering
+\caption{Hyperparameters. The $\epsilon$ of DDQN decays over the first 10\,\% of training.}
+\label{tab:hparams}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lccc}
+\toprule
+ & DDQN & PPO & SAC \\
+\midrule
+Learning rate & $10^{-4}$ & $2.5\times10^{-4}$, annealed & $10^{-4}$ \\
+Discount $\gamma$ & 0.99 & 0.99 & 0.99 \\
+(Mini)batch size & 64 & 256 & 64 \\
+Data & replay $10^5$ & $8\times256$ rollout & replay $10^5$ \\
+Updates & every 4 steps & 4 epochs & every 4 steps \\
+Target network & copy / 1{,}000 & -- & soft, $\tau=0.005$ \\
+Exploration & $\epsilon$: $1\to0.05$ & entropy 0.01 & $\alpha$, auto \\
+Grad.\ norm clip & 10 & 0.5 & 10 \\
+Warm-up steps & 5{,}000 & -- & 5{,}000 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Evaluation}
+After training, each agent is run greedily (most likely or highest-value
+action) on validation grids. A deterministic policy that returns to a cell
+without filling a new one sees the same observation again and can repeat
+the same moves until the stuck limit ends the episode. An optional
+loop-breaking rule, which forbids repeating a move from a cell until a new
+cell is filled, is implemented for later experiments and reported
+separately when used.
+
+% ---------------------------------------------------------------------------
+\section{Experimental Setup}
+
+All runs use $N=16$ unless stated otherwise, the Hydra configuration
+framework, and one GPU. Table~\ref{tab:runs} lists the runs. Each seed sets
+the network initialization, the exploration and the order in which parts
+are drawn. The order of the validation parts also follows the seed, so the
+10 validation parts evaluated after training differ between seeds. Training
+metrics are computed on the episodes that end in the last 50{,}000 steps
+before a given budget, on training parts and with the exploring policy.
+
+\begin{table}[t]
+\centering
+\caption{Training runs ($N=16$ unless stated).}
+\label{tab:runs}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lrrrr}
+\toprule
+Run & Steps & Seeds & Time/run & Steps/s \\
+\midrule
+DDQN & $3\times10^5$ & 3 & 5\,min & $\approx$1{,}000 \\
+SAC & $3\times10^5$ & 3 & 9\,min & $\approx$520 \\
+PPO & $10^6$ & 5 & 8\,min & $\approx$2{,}200 \\
+DDQN & $3\times10^6$ & 3 & 54\,min & $\approx$950 \\
+DDQN, $N=32$ & $3\times10^6$ & 3 & 1.7\,h & $\approx$480 \\
+DDQN, $N=64$ & $3\times10^6$ & 2 (+1 stopped) & 6\,h & $\approx$140 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ---------------------------------------------------------------------------
+\section{Preliminary Results}
+
+\subsection{Final policies on unseen parts}
+Table~\ref{tab:val} and Fig.~\ref{fig:val} report the greedy policies on
+validation parts.
+DDQN with $3\times10^6$ steps has the highest coverage and the most complete
+episodes, 90\,\%. PPO reaches nearly the same coverage with a third of the
+steps but completes fewer parts, 72\,\%. SAC, with $3\times10^5$ steps,
+already reaches 93.3\,\%, whereas DDQN with the same budget stays at
+73.3\,\%.
+
+\begin{table}[t]
+\centering
+\caption{Greedy policies on validation parts ($N=16$, 10 parts per seed).
+Mean over seeds, with the range in brackets. Steps include incomplete
+episodes.}
+\label{tab:val}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{llccc}
+\toprule
+Algorithm & Steps & Coverage [\%] & Complete [\%] & Steps \\
+\midrule
+DDQN & $3\times10^5$ & 73.3 [70.1, 77.9] & 20 & 94 \\
+SAC & $3\times10^5$ & 93.3 [88.3, 97.3] & 33 & 130 \\
+PPO & $10^6$        & 97.5 [94.6, 99.7] & 72 & 110 \\
+DDQN & $3\times10^6$ & \textbf{98.0} [96.0, 100] & \textbf{90} & 97 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{groupplot}[
+  paper,
+  group style={group size=2 by 1, horizontal sep=1.1cm},
+  width=0.53\columnwidth, height=4.4cm,
+  xmin=0.5, xmax=3.5, xtick={1,2,3},
+  xticklabels={{DDQN\\0.3M}, {SAC\\0.3M}, {PPO\\1M}},
+  xticklabel style={align=center},
+  xmajorgrids=false,
+  mean/.style={only marks, mark=-, mark size=7pt, line width=1.6pt},
+  seed/.style={only marks, mark=o, mark size=1.6pt, line width=0.8pt},
+]
+\nextgroupplot[ylabel={Coverage [\%]}, ymin=60, ymax=101, title={(a) Coverage}]
+\addplot[seed, cDQN] coordinates {(0.85,70.1) (1.0,77.9) (1.15,71.9)};
+\addplot[mean, cDQN] coordinates {(1,73.3)};
+\addplot[seed, cSAC] coordinates {(1.85,94.4) (2.0,97.3) (2.15,88.3)};
+\addplot[mean, cSAC] coordinates {(2,93.3)};
+\addplot[seed, cPPO] coordinates {(2.76,99.2) (2.88,94.6) (3.0,99.1) (3.12,95.0) (3.24,99.7)};
+\addplot[mean, cPPO] coordinates {(3,97.5)};
+\nextgroupplot[ylabel={Complete parts [\%]}, ymin=0, ymax=105, title={(b) Fully covered}]
+\addplot[seed, cDQN] coordinates {(0.85,20) (1.0,30) (1.15,10)};
+\addplot[mean, cDQN] coordinates {(1,20)};
+\addplot[seed, cSAC] coordinates {(1.85,40) (2.0,50) (2.15,10)};
+\addplot[mean, cSAC] coordinates {(2,33.3)};
+\addplot[seed, cPPO] coordinates {(2.76,70) (2.88,50) (3.0,70) (3.12,90) (3.24,80)};
+\addplot[mean, cPPO] coordinates {(3,72)};
+\end{groupplot}
+\end{tikzpicture}
+\caption{Greedy policies on validation parts ($N=16$). Circles: one seed
+(10 parts each); horizontal lines: mean over seeds. Labels give the
+training steps.}
+\label{fig:val}
+\end{figure}
+
+\subsection{Learning speed at equal budgets}
+Because the runs have different budgets, Fig.~\ref{fig:curves} and
+Table~\ref{tab:budget} compare the algorithms at the same number of
+environment steps, on training episodes.
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}
+\begin{groupplot}[
+  paper,
+  group style={group size=2 by 1, horizontal sep=1.6cm},
+  width=0.49\textwidth, height=5.2cm,
+  xmode=log, xmin=5e3, xmax=1.2e6,
+  xlabel={Environment steps},
+  table/x=step,
+]
+\nextgroupplot[ylabel={Coverage [\%]}, ymin=0, ymax=100,
+  title={(a) Coverage of training episodes},
+  legend to name=curveslegend, legend columns=4,
+  legend style={/tikz/every even column/.append style={column sep=10pt}}]
+% Seed range bands (min to max over seeds)
+\addplot[name path=dqnaL, draw=none, forget plot] table[y=covmin] {data/curve_dqn_300k.dat};
+\addplot[name path=dqnaH, draw=none, forget plot] table[y=covmax] {data/curve_dqn_300k.dat};
+\addplot[cDQN, opacity=0.15, forget plot] fill between[of=dqnaL and dqnaH];
+\addplot[name path=sacL, draw=none, forget plot] table[y=covmin] {data/curve_sac_300k.dat};
+\addplot[name path=sacH, draw=none, forget plot] table[y=covmax] {data/curve_sac_300k.dat};
+\addplot[cSAC, opacity=0.15, forget plot] fill between[of=sacL and sacH];
+\addplot[name path=ppoL, draw=none, forget plot, restrict x to domain=0:1000000] table[y=covmin] {data/curve_ppo_1m.dat};
+\addplot[name path=ppoH, draw=none, forget plot, restrict x to domain=0:1000000] table[y=covmax] {data/curve_ppo_1m.dat};
+\addplot[cPPO, opacity=0.15, forget plot] fill between[of=ppoL and ppoH];
+% Means
+\addplot[cDQN] table[y=cov] {data/curve_dqn_300k.dat};
+\addlegendentry{DDQN}
+\addplot[cPPO, densely dotted, restrict x to domain=0:1000000] table[y=cov] {data/curve_ppo_1m.dat};
+\addlegendentry{PPO}
+\addplot[cSAC, dashdotted] table[y=cov] {data/curve_sac_300k.dat};
+\addlegendentry{SAC}
+\nextgroupplot[ylabel={Complete episodes [\%]}, ymin=0, ymax=100,
+  title={(b) Share of complete episodes}]
+\addplot[cDQN] table[y=complete] {data/curve_dqn_300k.dat};
+\addplot[cPPO, densely dotted, restrict x to domain=0:1000000] table[y=complete] {data/curve_ppo_1m.dat};
+\addplot[cSAC, dashdotted] table[y=complete] {data/curve_sac_300k.dat};
+\end{groupplot}
+\end{tikzpicture}\\[2pt]
+\pgfplotslegendfromname{curveslegend}
+\caption{Learning curves on training episodes ($N=16$, logarithmic step
+axis). Lines: mean over seeds of the episodes that end in each bin; bands in
+(a): range over seeds. Training coverage includes exploration.}
+\label{fig:curves}
+\end{figure*}
+At $3\times10^5$ steps SAC leads in both coverage (93.9\,\%) and completed
+episodes (37.3\,\%). DDQN with a 30{,}000-step exploration schedule and PPO
+are close to each other (89.9\,\% and 91.0\,\%). DDQN with the longer
+300{,}000-step schedule is still finishing its exploration in that window
+($\epsilon$ falls from 0.21 to 0.05), which is consistent with its lower
+79.8\,\%. At $10^6$ steps PPO completes 78.7\,\% of its training episodes,
+against 50.5\,\% for DDQN, which needs $3\times10^6$ steps to reach 95.1\,\%.
+
+The gap between training and validation is largest for DDQN at
+$3\times10^5$ steps: 89.9\,\% on training episodes, 73.3\,\% on validation
+parts with the greedy policy. SAC keeps most of its training coverage on
+validation (93.9\,\% and 93.3\,\%). Repetitive moves of a deterministic
+policy, described in Section~\ref{sec:methods}, are one possible cause of
+the gap for DDQN; this was not measured.
+
+\begin{table}[t]
+\centering
+\caption{Training episodes at equal step budgets: mean coverage and share of
+complete episodes, pooled over seeds ($N=16$).}
+\label{tab:budget}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lccc}
+\toprule
+Algorithm & $3\times10^5$ & $10^6$ & $3\times10^6$ \\
+\midrule
+DDQN, $\epsilon$ over $3\times10^4$ & 89.9 / 25.8 & -- & -- \\
+DDQN, $\epsilon$ over $3\times10^5$ & 79.8 / 10.1 & 94.0 / 50.5 & 98.3 / 95.1 \\
+PPO & 91.0 / 27.3 & 97.7 / 78.7 & -- \\
+SAC & \textbf{93.9} / \textbf{37.3} & -- & -- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Training dynamics}
+Fig.~\ref{fig:dynamics} shows the training signals behind these curves. The
+episode return (a) rises from about $-10$, when random moves mostly revisit
+or cross blocked cells, to about 54--65 in the last bin of each run. By
+(\ref{eq:return}) its ceiling depends on the size of the part, so the
+curve is noisy: each bin mixes small and large parts. SAC reaches a return
+of about 35 within $3\times10^4$ steps, DDQN within about $6.5\times10^4$ and
+PPO within about $10^5$. Both policy-based agents end almost deterministic:
+the policy entropy of PPO falls from 1.28 nats, close to the uniform value
+$\ln 4=1.39$, to 0.20, and that of SAC settles at 0.27, near its target of
+$0.2\ln|\mathcal{A}|\approx0.28$.
+
+The critic losses (b) are not comparable in size, since they are different
+losses, but each falls or stays flat: the DDQN TD loss stays
+between 0.09 and 0.16, the PPO value loss falls from 13.3 to 2.3, and
+the SAC critic loss stays between 0.18 and 0.27. At $N=16$ none of the
+three shows signs of divergence.
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}
+\begin{groupplot}[
+  paper,
+  group style={group size=2 by 1, horizontal sep=1.6cm},
+  width=0.49\textwidth, height=4.6cm,
+  xmode=log, xmin=5e3, xmax=1.2e6,
+  xlabel={Environment steps},
+]
+\nextgroupplot[ylabel={Episode return}, title={(a) Episode return},
+  legend to name=dynlegend, legend columns=4,
+  legend style={/tikz/every even column/.append style={column sep=10pt}}]
+\addplot[cDQN] table[x=step, y=return] {data/curve_dqn_300k.dat};
+\addlegendentry{DDQN}
+\addplot[cPPO, densely dotted, restrict x to domain=0:1000000] table[x=step, y=return] {data/curve_ppo_1m.dat};
+\addlegendentry{PPO}
+\addplot[cSAC, dashdotted] table[x=step, y=return] {data/curve_sac_300k.dat};
+\addlegendentry{SAC}
+\nextgroupplot[ylabel={Critic loss}, title={(b) Critic loss (different losses)},
+  ymode=log, ymin=0.02, ymax=20]
+\addplot[cDQN] table[x=step, y=value] {data/log_dqn_300k_loss.dat};
+\addplot[cPPO, densely dotted] table[x=step, y=value] {data/log_ppo_value_loss.dat};
+\addplot[cSAC, dashdotted] table[x=step, y=value] {data/log_sac_loss.dat};
+\end{groupplot}
+\end{tikzpicture}\\[2pt]
+\pgfplotslegendfromname{dynlegend}
+\caption{Training dynamics ($N=16$, mean over seeds, logarithmic step axis).
+(a): return of the episodes that end in each bin. (b): DDQN TD loss
+(Huber), SAC loss of both critics (Huber, summed) and PPO value loss
+(squared error).}
+\label{fig:dynamics}
+\end{figure*}
+
+\subsection{Computational cost}
+PPO is the fastest per step ($\approx$2{,}200 steps/s), because it chooses
+the actions of 8 grids in one batch and learns from each transition only
+during its 4 epochs. SAC is the slowest ($\approx$520 steps/s), because each
+update trains an actor and two critics and evaluates two target critics.
+To reach about 97\,\% validation coverage, PPO needed 8 minutes per run and
+DDQN 54 minutes.
+
+\subsection{DDQN divergence on larger grids}
+\label{sec:div}
+DDQN does not scale to larger grids with the same settings
+(Table~\ref{tab:div}). As shown in Section~\ref{sec:reward},
+no discounted return can exceed 95, yet the mean Q-value of DDQN's training
+batches reached about 362{,}000 on one $N=32$ run, and 591 and 3{,}208 on
+the two completed $N=64$ runs; the third $N=64$ run had already reached 547
+when it was stopped. The corresponding policies cover 9.3\,\% and less
+than 4\,\% of validation parts. The two $N=32$ runs whose Q-values stayed
+below 60 reach about 80\,\% coverage but almost never complete a part.
+Training coverage at $N=32$ even declines with more steps, from 43.5\,\% at
+$3\times10^5$ to 36.7\,\% at $3\times10^6$. Overestimation from
+bootstrapping on a maximum over noisy values is a likely cause; the clipped
+double critics of SAC and the bootstrapping on a learned value in PPO are
+expected to be more robust, which remains to be tested.
+
+\begin{table}[t]
+\centering
+\caption{DDQN at larger grids ($3\times10^6$ steps), seeds 1/2/3. Q values
+above 95 are impossible returns. The third $N=64$ run was stopped.}
+\label{tab:div}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lcccc}
+\toprule
+$N$ & Obs.\ size & Highest mean Q & Val.\ coverage [\%] & Complete [\%] \\
+\midrule
+16 & $31\times31$ & 32 / 33 / 32 & 98.1 / 96.0 / 100 & 80--100 \\
+32 & $63\times63$ & 55 / 361{,}829 / 58 & 81.0 / 9.3 / 80.1 & 0--10 \\
+64 & $127\times127$ & 591 / 3{,}208 / -- & 3.8 / 0.8 / -- & 0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Toolpaths compared with Zigzag}
+Table~\ref{tab:zigzag} gives the Zigzag metrics on the seven baseline
+geometries: the two Thingi10K test meshes and five synthetic shapes. Zigzag
+wastes no step on the square and the L-shape. On the ring, 102 of its 257
+steps are spent going around the central hole, and on mesh 1716283, which
+has many small holes, 133 of 233 steps fill nothing. These geometries leave
+the most room for a learned planner.
+
+Fig.~\ref{fig:paths} sets the toolpaths of the three learned agents beside
+the Zigzag path on the two Thingi10K test meshes, each from the same start
+cell. Blue steps fill a new cell and orange steps are wasted, so the
+orange share of a path is its $R$. Each panel also gives the number of
+steps $T$, the wasted steps $R$ and the coverage reached. The agents use
+their greedy policy, without loop breaking: seed 1 of the longest run of
+each algorithm (DDQN $3\times10^6$, PPO $10^6$ and SAC $3\times10^5$ steps).
+Both meshes belong to the test split, so this is the only use of test parts
+in this report. Cells/step is defined only for complete episodes; when a
+learned agent stops before covering the layer, its coverage is reported
+instead.
+
+On mesh 32770, which Zigzag covers with 7 wasted steps, DDQN wastes only
+one: it fills the 100 cells in 100 steps (0.990 cells/step against 0.934).
+PPO and SAC also complete the layer but waste more steps than Zigzag, 29
+and 37 (Table~\ref{tab:zigzag}). Mesh 1716283, with its many small holes,
+reverses the order. PPO completes it with 70 wasted steps, against 133 for
+Zigzag (0.588 against 0.429 cells/step). SAC wastes 89 steps but stops
+with two cells unfilled (98\,\% coverage), and DDQN stops at 79\,\% after
+119 steps: both episodes are ended by the stuck limit, so their paths are
+not complete toolpaths. No agent therefore beats Zigzag on both meshes.
+
+The same agents were also run on the five synthetic shapes, rasterized
+with the same grid builder (the grids and Zigzag results reproduce
+Table~\ref{tab:zigzag}). These shapes are not Thingi10K parts and lie
+outside the training distribution. The results follow the same pattern. On
+the square and the L-shape, which Zigzag fills without a wasted step, no
+agent matches it: DDQN wastes 4 steps on the square, PPO 45, and on the
+L-shape DDQN and SAC stop at 69\,\% coverage. Where Zigzag must detour,
+learned agents can do better. On the ring, DDQN wastes 4 steps against
+Zigzag's 102 (0.975 against 0.603 cells/step), and SAC 57. On the comb,
+PPO wastes 29 steps and DDQN 44, against 52; on the star, DDQN wastes 16
+against 28. Over the seven geometries, DDQN completes five and beats
+Zigzag on four, PPO completes five and beats it on two, and SAC completes
+only two, beating it on one (Fig.~\ref{fig:speed}). With one seed per
+algorithm, these paths
+illustrate the behaviour of the policies and are not a measured
+comparison.
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}
+\begin{groupplot}[
+  group style={group size=4 by 2, horizontal sep=0.35cm, vertical sep=1.3cm},
+  x=0.28cm, y=0.28cm,
+  xmin=0, xmax=13, ymin=0, ymax=16,
+  xtick=\empty, ytick=\empty,
+  axis line style={black!40},
+  title style={align=center, font=\footnotesize},
+  ylabel style={font=\footnotesize},
+  colormap={cells}{color(0)=(white) color(1)=(black!30)},
+  point meta min=0, point meta max=1,
+]
+% Row 1: mesh 32770. Grids and Zigzag paths come from the SAC folder, which
+% holds both meshes; a missing agent path leaves its panel at "pending".
+\pathpanel[xmin=-2, xmax=11]{data/paths/sac/zigzag_32770}{data/paths/sac/mesh_32770_cells.dat}{Zigzag}
+\pathpanel[xmin=-2, xmax=11]{data/paths/ddqn/mesh_32770}{data/paths/sac/mesh_32770_cells.dat}{DDQN}
+\pathpanel[xmin=-2, xmax=11]{data/paths/ppo/mesh_32770}{data/paths/sac/mesh_32770_cells.dat}{PPO}
+\pathpanel[xmin=-2, xmax=11]{data/paths/sac/mesh_32770}{data/paths/sac/mesh_32770_cells.dat}{SAC}
+% Row 2: mesh 1716283
+\pathpanel{data/paths/sac/zigzag_1716283}{data/paths/sac/mesh_1716283_cells.dat}{Zigzag}
+\pathpanel{data/paths/ddqn/mesh_1716283}{data/paths/sac/mesh_1716283_cells.dat}{DDQN}
+\pathpanel{data/paths/ppo/mesh_1716283}{data/paths/sac/mesh_1716283_cells.dat}{PPO}
+\pathpanel{data/paths/sac/mesh_1716283}{data/paths/sac/mesh_1716283_cells.dat}{SAC}
+\end{groupplot}
+\node[rotate=90, anchor=south, font=\footnotesize]
+  at ($(group c1r1.west)+(-0.15,0)$) {Mesh 32770};
+\node[rotate=90, anchor=south, font=\footnotesize]
+  at ($(group c1r2.west)+(-0.15,0)$) {Mesh 1716283};
+\end{tikzpicture}
+\caption{Toolpaths on two test meshes ($N=16$). Grey: blocked cells; blue:
+steps that fill a new cell; orange: wasted steps (revisits and travel over
+blocked cells); dot: start cell. $T$: steps, $R$: wasted steps, and
+coverage reached. Learned agents: greedy policy, seed 1 of DDQN
+($3\times10^6$ steps), PPO ($10^6$) and SAC ($3\times10^5$).}
+\label{fig:paths}
+\end{figure*}
+
+% Speed of every method per geometry; values in data/speed_methods.dat
+% (same numbers as Table VIII). nan = incomplete episode, drawn as a cross.
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}
+\begin{groupplot}[
+  paper,
+  group style={group size=2 by 1, horizontal sep=1.6cm},
+  width=0.49\textwidth, height=4.6cm,
+  ybar, /pgf/bar width=4.2pt,
+  ymin=0, enlarge x limits={abs=0.6},
+  xmin=1, xmax=7, xtick={1,...,7},
+  xticklabels={square, L-shape, ring, comb, star, 32770, 1716283},
+  xticklabel style={rotate=25, anchor=north east, inner sep=1pt},
+  xmajorgrids=false,
+  unbounded coords=discard,
+  table/x=x,
+  inc/.style={only marks, mark=x, mark size=2.2pt, line width=0.8pt},
+  area legend, xtick pos=bottom, ytick pos=left,
+]
+\nextgroupplot[ylabel={Cells/step}, ymax=1.12,
+  title={(a) Filled cells per step},
+  legend to name=speedlegend, legend columns=4,
+  legend style={/tikz/every even column/.append style={column sep=10pt}}]
+\draw[black!60, densely dashed, line width=0.6pt]
+  (axis cs:0.4,1) -- (axis cs:7.6,1);
+\addplot[fill=black!45, draw=none, /pgf/bar shift=-7.5pt] table[y=zz_cps] {data/speed_methods.dat};
+\addlegendentry{Zigzag}
+\addplot[fill=cDQN, draw=none, /pgf/bar shift=-2.5pt] table[y=ddqn_cps] {data/speed_methods.dat};
+\addlegendentry{DDQN}
+\addplot[fill=cPPO, draw=none, /pgf/bar shift=2.5pt] table[y=ppo_cps] {data/speed_methods.dat};
+\addlegendentry{PPO}
+\addplot[fill=cSAC, draw=none, /pgf/bar shift=7.5pt] table[y=sac_cps] {data/speed_methods.dat};
+\addlegendentry{SAC}
+\addplot[inc, cDQN, xshift=-2.5pt, forget plot] coordinates {(2,0.04) (7,0.04)};
+\addplot[inc, cPPO, xshift=2.5pt, forget plot] coordinates {(3,0.04) (5,0.04)};
+\addplot[inc, cSAC, xshift=7.5pt, forget plot]
+  coordinates {(1,0.04) (2,0.04) (4,0.04) (5,0.04) (7,0.04)};
+\nextgroupplot[ylabel={Speed [\%/step]}, ymax=1.15,
+  title={(b) Share of the layer filled per step}]
+\addplot[fill=black!45, draw=none, /pgf/bar shift=-7.5pt] table[y=zz_pct] {data/speed_methods.dat};
+\addplot[fill=cDQN, draw=none, /pgf/bar shift=-2.5pt] table[y=ddqn_pct] {data/speed_methods.dat};
+\addplot[fill=cPPO, draw=none, /pgf/bar shift=2.5pt] table[y=ppo_pct] {data/speed_methods.dat};
+\addplot[fill=cSAC, draw=none, /pgf/bar shift=7.5pt] table[y=sac_pct] {data/speed_methods.dat};
+\addplot[inc, cDQN, xshift=-2.5pt, forget plot] coordinates {(2,0.04) (7,0.04)};
+\addplot[inc, cPPO, xshift=2.5pt, forget plot] coordinates {(3,0.04) (5,0.04)};
+\addplot[inc, cSAC, xshift=7.5pt, forget plot]
+  coordinates {(1,0.04) (2,0.04) (4,0.04) (5,0.04) (7,0.04)};
+\end{groupplot}
+\end{tikzpicture}\\[2pt]
+\pgfplotslegendfromname{speedlegend}
+\caption{Speed of Zigzag and the learned agents per baseline geometry
+($N=16$; greedy policy, seed 1; values of Table~\ref{tab:zigzag}).
+(a) Cells/step $=(n-1)/T^*$; the dashed line marks the bound of a path
+without wasted steps. (b) Share of the layer filled per step, $100/T^*$,
+which also depends on the size of the part and is comparable only within
+one geometry. A cross marks an episode that ended before the layer was
+covered, which has no completion time.}
+\label{fig:speed}
+\end{figure*}
+
+\begin{table}[t]
+\centering
+\caption{Zigzag on the baseline geometries ($N=16$), and cells/step of the
+learned agents (greedy policy, seed 1; complete episodes only; in brackets,
+the coverage of an incomplete episode). Bold: highest cells/step per
+geometry.}
+\label{tab:zigzag}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lrrrcccc}
+\toprule
+ & & \multicolumn{3}{c}{Zigzag} & \multicolumn{3}{c}{cells/step} \\
+\cmidrule(lr){3-5}\cmidrule(lr){6-8}
+Geometry & $n$ & $T^*$ & $R$ & cells/step & DDQN & PPO & SAC \\
+\midrule
+square          & 256 & 255 &   0 & \textbf{1.000} & 0.985 & 0.850 & (99\,\%) \\
+L-shape         & 156 & 155 &   0 & \textbf{1.000} & (69\,\%) & 0.752 & (69\,\%) \\
+ring            & 156 & 257 & 102 & 0.603 & \textbf{0.975} & (95\,\%) & 0.731 \\
+comb            & 126 & 177 &  52 & 0.706 & 0.740 & \textbf{0.812} & (97\,\%) \\
+star            &  80 & 107 &  28 & 0.738 & \textbf{0.832} & (95\,\%) & (96\,\%) \\
+32770           & 100 & 106 &   7 & 0.934 & \textbf{0.990} & 0.773 & 0.728 \\
+1716283         & 101 & 233 & 133 & 0.429 & (79\,\%) & \textbf{0.588} & (98\,\%) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ---------------------------------------------------------------------------
+\section{Discussion and Limitations}
+
+\paragraph{Which algorithm}
+On $16\times16$ grids the three algorithms can all learn to cover unseen
+parts, but they trade off differently. SAC learns fastest per step and
+generalizes well at a small budget, at roughly twice DDQN's cost per step.
+PPO reaches high coverage at the lowest wall-clock time. DDQN gives the best
+final policy at $N=16$, but only after the longest training, and it is the
+only one shown to diverge at larger grids. PPO and SAC have not yet been run
+at $N=32$ or 64.
+
+\paragraph{Limitations}
+The results are preliminary. Each run was evaluated on only 10 validation
+parts, and these parts differ between seeds, so the differences in
+Table~\ref{tab:val} may partly reflect which parts were drawn rather
+than the algorithms. The budgets differ between algorithms, which
+Table~\ref{tab:budget} only partly corrects. Hyperparameters were not
+tuned; those of PPO and SAC are common defaults, and the SAC entropy target
+was chosen by reasoning rather than search. Wasted steps and cells/step of
+the learned agents have been measured on only seven geometries and one
+seed, five of them synthetic shapes outside the training distribution,
+which is not enough to compare them with Zigzag. The layer is cut at one
+height only, and the grid model
+ignores bead width, turning angles and the kinematics of the printer or
+robot, which decide printability \cite{kimtackowiak2025topology,
+honguyentan2025anisotropic,sun2026toolpath}. Each grid cell maps to a
+different physical size for different parts.
+
+% ---------------------------------------------------------------------------
+\section{Conclusion and Future Work}
+
+A shared pipeline, environment and network were built to compare DDQN, PPO
+and SAC on coverage of real 3D-printing layers. On $16\times16$ grids, with
+its longest training budget, each of the three reaches above 93\,\%
+coverage of unseen parts. SAC learns fastest per
+step, PPO is the fastest in wall-clock time, and DDQN gives the best final
+policy but diverges on larger grids. On the seven baseline geometries,
+the learned agents waste fewer steps than Zigzag where holes and slots
+force it to detour, but not on simple shapes that Zigzag fills without
+waste; a test-set evaluation has to confirm this. The next steps are:
+\begin{enumerate}
+  \item evaluate every run on the same 100 test parts, with and without
+    loop breaking, and report wasted steps and cells/step;
+  \item train all three algorithms with equal budgets and five seeds;
+  \item run PPO and SAC at $N=32$, and stabilize DDQN with a lower learning
+    rate and slower target updates;
+  \item report results on the test split only once, after these choices are
+    fixed.
+\end{enumerate}
+
+% ---------------------------------------------------------------------------
+\section*{Data and Code Availability}
+Thingi10K is publicly available \cite{zhou2016thingi10k}. The code,
+configurations and training logs of this project are available from the
+author on request.
+
+\section*{Use of AI Tools}
+An AI coding assistant (Claude, Anthropic) was used to implement parts of
+the code (environment, DDQN, PPO and SAC agents, logging and evaluation
+scripts) and to draft this report. The author designed the study, ran all
+experiments, and checked the code, the numbers and the text.
+
+\bibliographystyle{IEEEtran}
+\bibliography{ref}
+
+\end{document}

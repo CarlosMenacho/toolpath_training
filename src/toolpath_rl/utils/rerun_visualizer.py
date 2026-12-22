@@ -14,6 +14,7 @@ from pathlib import Path
 
 import numpy as np
 import rerun as rr
+import rerun.blueprint as rrb
 
 Cell = tuple[int, int]  # (row, col)
 
@@ -64,11 +65,13 @@ class RerunVisualizer:
         elif spawn:
             rr.spawn()
         self._episode = "episode"
+        self._episodes: list[str] = []  # one viewer tab each
         self._segments: list[np.ndarray] = []  # (2, 2) xy per step
         self._wasted: list[bool] = []
 
     def start_episode(self, name: str, grid: np.ndarray) -> None:
-        """Begin a new episode: resets the path and logs the color legend.
+        """Begin a new episode: resets the path, logs the color legend and
+        gives the episode its own tab in the viewer.
 
         Args:
             name: entity path of the episode, e.g. "train/episode_12".
@@ -77,6 +80,9 @@ class RerunVisualizer:
         self._episode = name
         self._segments = []
         self._wasted = []
+        if name not in self._episodes:
+            self._episodes.append(name)
+            self._send_layout()
         rr.log(name, rr.AnnotationContext(CLASS_COLORS), static=True)
         rr.log(f"{name}/info", rr.TextDocument(
             f"grid {grid.shape[1]}×{grid.shape[0]}, "
@@ -170,6 +176,36 @@ class RerunVisualizer:
         for i, channel in enumerate(("occupancy", "coverage", "agent")):
             image = (obs[i] * 255).astype(np.uint8)
             rr.log(f"{self._episode}/obs/{channel}", rr.Image(image))
+
+    def _send_layout(self) -> None:
+        """One tab per episode, newest selected: its map, agent and path,
+        with the coverage and reward plots below.
+
+        Episodes all start at step 0, so without this the viewer draws
+        every episode in one view and their agents move together.
+        """
+        tabs = [
+            rrb.Vertical(
+                rrb.Spatial2DView(
+                    origin=f"/{name}",
+                    contents=[
+                        "+ $origin/map", "+ $origin/agent", "+ $origin/path"
+                    ],
+                    name=name,
+                ),
+                rrb.TimeSeriesView(
+                    origin=f"/{name}",
+                    contents=["+ $origin/coverage", "+ $origin/reward"],
+                    name="coverage / reward",
+                ),
+                row_shares=[3, 1],
+                name=name,
+            )
+            for name in self._episodes
+        ]
+        rr.send_blueprint(
+            rrb.Blueprint(rrb.Tabs(*tabs, active_tab=len(tabs) - 1))
+        )
 
 
 def _center(pos: Cell) -> tuple[float, float]:
